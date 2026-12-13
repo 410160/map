@@ -1,0 +1,1286 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>探索地圖 | 互動式地圖網頁</title>
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Leaflet 地圖核心樣式與腳本（含多 CDN 備援載入機制） -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+    <script>
+        // 若主 CDN 載入失敗，動態載入備援 CDN
+        if (typeof window.L === 'undefined') {
+            document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" crossorigin=""><\/script>');
+        }
+    </script>
+
+    <!-- Google Fonts: Inter & Noto Sans TC -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'Noto Sans TC', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        /* 確保地圖在任何 iframe 與分割預覽視窗中都能 100% 填滿且正確計算尺寸 */
+        html, body {
+            position: relative;
+            height: 100%;
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #e2e8f0;
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+        }
+
+        #map {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+            background-color: #e5e7eb;
+        }
+
+        /* 美化 Leaflet 彈出視窗 */
+        .leaflet-popup-content-wrapper {
+            border-radius: 1rem;
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.15), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
+            padding: 0;
+            overflow: hidden;
+        }
+        .leaflet-popup-content {
+            margin: 0;
+            min-width: 210px;
+        }
+        .leaflet-popup-tip {
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        }
+
+        /* 隱藏預設的 Leaflet 縮放控制項（我們改用自訂的質感按鈕） */
+        .leaflet-control-zoom {
+            display: none !important;
+        }
+
+        /* 自訂捲軸樣式 */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.5);
+            border-radius: 9999px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: rgba(100, 116, 139, 0.7);
+        }
+
+        /* 標記點選模式時的十字游標 */
+        .cursor-crosshair-map {
+            cursor: crosshair !important;
+        }
+
+        /* 免 API Key 深色模式圖磚濾鏡（僅作用於底圖圖磚，不影響標記與介面） */
+        .dark-map-tiles {
+            filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(80%);
+        }
+    </style>
+</head>
+<body class="bg-slate-200 text-slate-800 antialiased select-none">
+
+    <!-- 主地圖容器 -->
+    <div id="map"></div>
+
+    <!-- 地圖載入狀態指示器 -->
+    <div id="mapLoadingBadge" class="fixed bottom-4 left-4 z-[998] bg-white/90 backdrop-blur-md shadow-md border border-slate-200/80 rounded-xl px-3 py-1.5 text-xs text-slate-600 flex items-center gap-2 transition-opacity duration-300">
+        <span class="w-2 h-2 rounded-full bg-blue-500 animate-ping"></span>
+        <span id="mapLoadingText">正在載入地圖圖資...</span>
+    </div>
+
+    <!-- 左上角：搜尋列與側邊欄切換 -->
+    <div class="fixed top-4 left-4 right-4 sm:right-auto sm:w-96 z-[1000] flex flex-col gap-2 pointer-events-none">
+        <!-- 搜尋框卡片 -->
+        <div class="pointer-events-auto flex items-center bg-white/95 backdrop-blur-md shadow-lg border border-slate-200/80 rounded-2xl p-1.5 transition-all focus-within:ring-2 focus-within:ring-blue-500/40">
+            <!-- 開關側邊欄按鈕 -->
+            <button id="toggleSidebarBtn" title="開啟選單" class="p-2.5 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-xl transition-colors flex-shrink-0">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"></path>
+                </svg>
+            </button>
+
+            <!-- 搜尋輸入框 -->
+            <input id="searchInput" type="text" placeholder="搜尋地點、地標或地址..." class="w-full bg-transparent px-2.5 py-2 text-sm text-slate-800 placeholder-slate-400 focus:outline-none" autocomplete="off">
+
+            <!-- 清除搜尋按鈕 -->
+            <button id="clearSearchBtn" class="hidden p-2 text-slate-400 hover:text-slate-600 rounded-lg transition-colors" title="清除">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+                </svg>
+            </button>
+
+            <!-- 搜尋執行按鈕 -->
+            <button id="searchBtn" title="搜尋" class="p-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors flex-shrink-0 shadow-sm">
+                <svg id="searchIcon" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z"></path>
+                </svg>
+                <svg id="searchSpinner" class="hidden w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                </svg>
+            </button>
+        </div>
+
+        <!-- 搜尋結果下拉清單 -->
+        <div id="searchResults" class="hidden pointer-events-auto bg-white/95 backdrop-blur-md shadow-xl border border-slate-200/80 rounded-2xl max-h-72 overflow-y-auto custom-scrollbar divide-y divide-slate-100">
+            <!-- 動態產生搜尋項目 -->
+        </div>
+    </div>
+
+    <!-- 左側可收合側邊欄 (地點探索 / 我的標記 / 圖層切換) -->
+    <aside id="sidebar" class="fixed top-20 left-4 bottom-16 w-[calc(100vw-2rem)] sm:w-96 z-[999] bg-white/95 backdrop-blur-md shadow-2xl border border-slate-200/80 rounded-2xl flex flex-col overflow-hidden transition-all duration-300 -translate-x-[120%] opacity-0 pointer-events-none">
+        <!-- 側邊欄頂部標題與分頁 -->
+        <div class="p-4 border-b border-slate-100">
+            <div class="flex items-center justify-between mb-3">
+                <div class="flex items-center gap-2">
+                    <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-sm">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"></path>
+                        </svg>
+                    </div>
+                    <div>
+                        <h1 class="font-bold text-slate-800 text-base leading-tight">探索地圖</h1>
+                        <p class="text-xs text-slate-500">互動式圖資與標記工具</p>
+                    </div>
+                </div>
+                <button id="closeSidebarBtn" class="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-xl transition-colors" title="關閉選單">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+
+            <!-- 分頁切換按鈕 -->
+            <div class="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl text-xs font-medium">
+                <button data-tab="explore" class="tab-btn py-2 px-2 rounded-lg bg-white text-blue-600 shadow-sm transition-all">精選地點</button>
+                <button data-tab="bookmarks" class="tab-btn py-2 px-2 rounded-lg text-slate-600 hover:text-slate-800 transition-all">
+                    我的標記 <span id="bookmarkCount" class="ml-0.5 px-1.5 py-0.5 text-[10px] rounded-full bg-slate-200 text-slate-700">0</span>
+                </button>
+                <button data-tab="layers" class="tab-btn py-2 px-2 rounded-lg text-slate-600 hover:text-slate-800 transition-all">地圖圖層</button>
+            </div>
+        </div>
+
+        <!-- 分頁內容區 -->
+        <div class="flex-1 overflow-y-auto custom-scrollbar p-4">
+            <!-- 分頁 1：精選地點 -->
+            <div id="tab-explore" class="tab-panel space-y-2.5">
+                <p class="text-xs text-slate-500 mb-2">點擊下方地標快速飛往該位置：</p>
+                <div id="presetList" class="space-y-2">
+                    <!-- 動態生成 -->
+                </div>
+            </div>
+
+            <!-- 分頁 2：我的標記 -->
+            <div id="tab-bookmarks" class="tab-panel hidden space-y-3">
+                <div class="flex items-center justify-between">
+                    <p class="text-xs text-slate-500">已儲存的自訂地點（自動存於本機）</p>
+                    <button id="quickAddPinBtn" class="text-xs font-medium text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-2.5 py-1.5 rounded-lg transition-colors">
+                        + 新增標記
+                    </button>
+                </div>
+                <div id="savedMarkersList" class="space-y-2">
+                    <!-- 動態生成 -->
+                </div>
+            </div>
+
+            <!-- 分頁 3：地圖圖層 -->
+            <div id="tab-layers" class="tab-panel hidden space-y-3">
+                <p class="text-xs text-slate-500">選擇你喜歡的地圖風格與圖資來源：</p>
+                <div id="layerOptions" class="grid grid-cols-1 gap-2.5">
+                    <!-- 動態生成 -->
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- 右側懸浮工具列 (定位 / 新增標記 / 測距 / 縮放) -->
+    <div class="fixed right-4 top-20 sm:top-4 z-[998] flex flex-col gap-2.5">
+        <!-- 工具群組 -->
+        <div class="bg-white/95 backdrop-blur-md shadow-lg border border-slate-200/80 rounded-2xl p-1.5 flex flex-col gap-1">
+            <!-- 我的位置 -->
+            <button id="locateBtn" title="定位到我的位置" class="p-3 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all relative group">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 8a4 4 0 100 8 4 4 0 000-8z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v3m0 14v3m10-10h-3M5 12H2"></path>
+                </svg>
+            </button>
+
+            <div class="h-px bg-slate-100 mx-2"></div>
+
+            <!-- 新增標記模式 -->
+            <button id="addMarkerModeBtn" title="點擊地圖新增標記" class="p-3 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                </svg>
+            </button>
+
+            <!-- 距離測量模式 -->
+            <button id="measureModeBtn" title="測量兩點或多點距離" class="p-3 text-slate-600 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                </svg>
+            </button>
+        </div>
+
+        <!-- 縮放控制群組 -->
+        <div class="bg-white/95 backdrop-blur-md shadow-lg border border-slate-200/80 rounded-2xl p-1.5 flex flex-col gap-1">
+            <button id="zoomInBtn" title="放大" class="p-3 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"></path>
+                </svg>
+            </button>
+            <div class="h-px bg-slate-100 mx-2"></div>
+            <button id="zoomOutBtn" title="縮小" class="p-3 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M20 12H4"></path>
+                </svg>
+            </button>
+        </div>
+    </div>
+
+    <!-- 模式狀態提示橫幅（新增標記 / 測距模式時顯示） -->
+    <div id="modeBanner" class="hidden fixed bottom-16 left-1/2 -translate-x-1/2 z-[1000] bg-slate-900/90 backdrop-blur-md text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-3 max-w-[92vw]">
+        <span id="modeBannerDot" class="w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse flex-shrink-0"></span>
+        <span id="modeBannerText" class="text-xs sm:text-sm font-medium whitespace-nowrap">請點擊地圖上的任意位置</span>
+        <div id="measureActions" class="hidden flex items-center gap-1.5 border-l border-slate-700 pl-3">
+            <button id="clearMeasureBtn" class="text-xs bg-slate-700 hover:bg-slate-600 px-2.5 py-1 rounded-lg transition-colors">清除</button>
+        </div>
+        <button id="exitModeBtn" class="text-xs bg-white/15 hover:bg-white/25 px-2.5 py-1 rounded-lg transition-colors flex-shrink-0">完成</button>
+    </div>
+
+    <!-- 右下角：即時經緯度資訊（點擊可複製） -->
+    <button id="coordPill" title="點擊複製目前中心點經緯度" class="fixed bottom-4 right-4 z-[998] bg-white/90 hover:bg-white backdrop-blur-md shadow-md border border-slate-200/80 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-600 hover:text-blue-600 transition-all flex items-center gap-1.5">
+        <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+        </svg>
+        <span id="coordText">24.1627, 120.6406</span>
+    </button>
+
+    <!-- 新增自訂標記的對話框 Modal -->
+    <div id="markerModal" class="hidden fixed inset-0 z-[1100] bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-100 animate-fade-in">
+            <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <h2 class="font-bold text-slate-800 text-base">新增地圖標記</h2>
+                <button id="closeModalBtn" class="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+            <form id="markerForm" class="p-5 space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1.5">地點名稱 *</label>
+                    <input id="markerTitleInput" type="text" required placeholder="例如：好吃的咖啡廳、約會集合點..." class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1.5">分類標籤</label>
+                    <div class="grid grid-cols-4 gap-2" id="categorySelector">
+                        <button type="button" data-cat="spot" class="cat-opt py-2 px-2 rounded-xl border-2 border-blue-500 bg-blue-50 text-blue-700 text-xs font-medium transition-all">景點</button>
+                        <button type="button" data-cat="food" class="cat-opt py-2 px-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-all">美食</button>
+                        <button type="button" data-cat="transit" class="cat-opt py-2 px-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-all">交通</button>
+                        <button type="button" data-cat="other" class="cat-opt py-2 px-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-all">其他</button>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1.5">備註說明（選填）</label>
+                    <textarea id="markerNoteInput" rows="2" placeholder="記錄一下這裡的特色或提醒事項..." class="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500 resize-none"></textarea>
+                </div>
+
+                <div class="text-xs text-slate-400 font-mono bg-slate-50 px-3 py-2 rounded-lg">
+                    座標：<span id="modalCoordDisplay"></span>
+                </div>
+
+                <div class="flex items-center justify-end gap-2 pt-2">
+                    <button type="button" id="cancelModalBtn" class="px-4 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors">取消</button>
+                    <button type="submit" class="px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors">儲存標記</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 全域提示訊息 Toast 容器 -->
+    <div id="toastContainer" class="fixed top-20 sm:top-4 left-1/2 -translate-x-1/2 z-[1200] flex flex-col gap-2 pointer-events-none"></div>
+
+    <script>
+        /**
+         * 互動式地圖網頁主程式
+         * 功能：Leaflet 圖資切換、Nominatim 真實地點搜尋、自訂標記與本機儲存、距離測量、GPS 定位
+         */
+        (function () {
+            'use strict';
+
+            // ===========================
+            // 1. 狀態與設定資料
+            // ===========================
+            const DEFAULT_CENTER = [24.1627, 120.6406]; // 預設中心：臺中國家歌劇院（台中西屯區）
+            const DEFAULT_ZOOM = 14;
+            const STORAGE_KEY = 'interactive_map_saved_markers_v1';
+
+            // 精選台灣地標清單
+            const PRESET_LOCATIONS = [
+                {
+                    name: '臺中國家歌劇院',
+                    region: '台中市西屯區',
+                    desc: '伊東豊雄設計的曲牆建築地標，周邊綠地與商圈林立。',
+                    lat: 24.1627,
+                    lng: 120.6406,
+                    zoom: 16
+                },
+                {
+                    name: '台北 101',
+                    region: '台北市信義區',
+                    desc: '台灣最具代表性的摩天大樓與國際級購物中心。',
+                    lat: 25.0339,
+                    lng: 121.5645,
+                    zoom: 16
+                },
+                {
+                    name: '日月潭風景區',
+                    region: '南投縣魚池鄉',
+                    desc: '台灣最大的天然淡水湖泊，湖光山色與環湖自行車道聞名。',
+                    lat: 23.8576,
+                    lng: 120.9159,
+                    zoom: 14
+                },
+                {
+                    name: '駁二藝術特區',
+                    region: '高雄市鹽埕區',
+                    desc: '由舊港口倉庫群改造而成的文創與當代藝術聚落。',
+                    lat: 22.6199,
+                    lng: 120.2816,
+                    zoom: 16
+                },
+                {
+                    name: '太魯閣國家公園',
+                    region: '花蓮縣秀林鄉',
+                    desc: '世界級大理石峽谷奇觀與壯麗山岳步道。',
+                    lat: 24.1587,
+                    lng: 121.6215,
+                    zoom: 13
+                },
+                {
+                    name: '奇美博物館',
+                    region: '台南市仁德區',
+                    desc: '融合希臘羅馬古典建築美學與豐富館藏的都會公園地標。',
+                    lat: 22.9347,
+                    lng: 120.2260,
+                    zoom: 16
+                }
+            ];
+
+            // 地圖圖層設定（全面採用免 API Key 的免費公開圖資來源）
+            // 地圖圖層設定（全面採用免 API Key 且支援內嵌預覽視窗的公開圖資）
+            const TILE_LAYERS = {
+                street: {
+                    name: '標準街道地圖（預設）',
+                    desc: 'Esri 全球清晰街道與地標圖資，載入快速穩定',
+                    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                    maxZoom: 18,
+                    attribution: 'Tiles &copy; Esri',
+                    previewColor: 'from-emerald-100 via-sky-100 to-amber-50'
+                },
+                nlsc: {
+                    name: '臺灣通用電子地圖',
+                    desc: '內政部國土測繪中心官方圖資，台灣繁體中文最詳細',
+                    url: 'https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}',
+                    maxZoom: 18,
+                    attribution: '&copy; 內政部國土測繪中心 NLSC',
+                    previewColor: 'from-green-100 via-teal-50 to-sky-100'
+                },
+                esriTopo: {
+                    name: '現代地形街道圖',
+                    desc: '柔和清爽的全球地形起伏與道路配色',
+                    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+                    maxZoom: 18,
+                    attribution: 'Tiles &copy; Esri',
+                    previewColor: 'from-amber-100 via-emerald-100 to-sky-100'
+                },
+                satellite: {
+                    name: '高解析衛星影像',
+                    desc: '真實空拍衛星視角，探索地形與建築物',
+                    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                    maxZoom: 18,
+                    attribution: 'Tiles &copy; Esri',
+                    previewColor: 'from-emerald-800 via-teal-900 to-slate-900'
+                },
+                dark: {
+                    name: '夜間深色模式',
+                    desc: 'Esri 原生低對比暗色系地圖風格（免金鑰）',
+                    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+                    maxZoom: 16,
+                    isDark: true,
+                    attribution: 'Tiles &copy; Esri',
+                    previewColor: 'from-slate-800 via-slate-900 to-zinc-950'
+                }
+            };
+
+            // 分類對應樣式
+            const CATEGORY_META = {
+                spot: { label: '景點', color: '#2563eb', bg: 'bg-blue-100 text-blue-700' },
+                food: { label: '美食', color: '#ea580c', bg: 'bg-orange-100 text-orange-700' },
+                transit: { label: '交通', color: '#059669', bg: 'bg-emerald-100 text-emerald-700' },
+                other: { label: '其他', color: '#7c3aed', bg: 'bg-purple-100 text-purple-700' }
+            };
+
+            // 應用程式動態狀態
+            let map;
+            let currentTileLayer = null;
+            let activeLayerKey = 'street';
+            let activeMode = null; // null | 'add-marker' | 'measure'
+            let savedMarkers = []; // 儲存的標記資料陣列
+            let markerInstances = new Map(); // id -> Leaflet Marker
+            let searchMarker = null;
+            let userLocationLayer = null;
+            let pendingLatLng = null;
+            let selectedCategory = 'spot';
+
+            // 測距相關狀態
+            let measurePoints = [];
+            let measurePolyline = null;
+            let measurePointMarkers = [];
+
+            // ===========================
+            // 2. DOM 元素參照
+            // ===========================
+            const dom = {
+                mapEl: document.getElementById('map'),
+                sidebar: document.getElementById('sidebar'),
+                toggleSidebarBtn: document.getElementById('toggleSidebarBtn'),
+                closeSidebarBtn: document.getElementById('closeSidebarBtn'),
+                searchInput: document.getElementById('searchInput'),
+                searchBtn: document.getElementById('searchBtn'),
+                clearSearchBtn: document.getElementById('clearSearchBtn'),
+                searchIcon: document.getElementById('searchIcon'),
+                searchSpinner: document.getElementById('searchSpinner'),
+                searchResults: document.getElementById('searchResults'),
+                presetList: document.getElementById('presetList'),
+                savedMarkersList: document.getElementById('savedMarkersList'),
+                bookmarkCount: document.getElementById('bookmarkCount'),
+                layerOptions: document.getElementById('layerOptions'),
+                locateBtn: document.getElementById('locateBtn'),
+                addMarkerModeBtn: document.getElementById('addMarkerModeBtn'),
+                measureModeBtn: document.getElementById('measureModeBtn'),
+                zoomInBtn: document.getElementById('zoomInBtn'),
+                zoomOutBtn: document.getElementById('zoomOutBtn'),
+                quickAddPinBtn: document.getElementById('quickAddPinBtn'),
+                modeBanner: document.getElementById('modeBanner'),
+                modeBannerText: document.getElementById('modeBannerText'),
+                measureActions: document.getElementById('measureActions'),
+                clearMeasureBtn: document.getElementById('clearMeasureBtn'),
+                exitModeBtn: document.getElementById('exitModeBtn'),
+                coordPill: document.getElementById('coordPill'),
+                coordText: document.getElementById('coordText'),
+                markerModal: document.getElementById('markerModal'),
+                closeModalBtn: document.getElementById('closeModalBtn'),
+                cancelModalBtn: document.getElementById('cancelModalBtn'),
+                markerForm: document.getElementById('markerForm'),
+                markerTitleInput: document.getElementById('markerTitleInput'),
+                markerNoteInput: document.getElementById('markerNoteInput'),
+                modalCoordDisplay: document.getElementById('modalCoordDisplay'),
+                toastContainer: document.getElementById('toastContainer')
+            };
+
+            // ===========================
+            // 3. 工具函式
+            // ===========================
+
+            /**
+             * 顯示非侵入式提示訊息 (Toast)
+             */
+            function showToast(message, type = 'info') {
+                const colors = {
+                    info: 'bg-slate-800 text-white',
+                    success: 'bg-emerald-600 text-white',
+                    error: 'bg-rose-600 text-white'
+                };
+                const toast = document.createElement('div');
+                toast.className = `${colors[type] || colors.info} px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-medium transition-all duration-300 opacity-0 -translate-y-2 pointer-events-auto`;
+                toast.textContent = message;
+                dom.toastContainer.appendChild(toast);
+
+                requestAnimationFrame(() => {
+                    toast.classList.remove('opacity-0', '-translate-y-2');
+                });
+
+                setTimeout(() => {
+                    toast.classList.add('opacity-0', '-translate-y-2');
+                    setTimeout(() => toast.remove(), 300);
+                }, 2600);
+            }
+
+            /**
+             * 安全跳脫 HTML 字串，防止 XSS
+             */
+            function escapeHTML(str) {
+                return String(str || '')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;')
+                    .replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;');
+            }
+
+            /**
+             * 建立自訂 SVG 圖釘圖示
+             */
+            function createCustomPinIcon(color = '#2563eb') {
+                const svg = `
+                    <svg xmlns="http://www.w3.org/2000/svg" width="34" height="44" viewBox="0 0 34 44" fill="none">
+                        <filter id="shadow" x="0" y="0" width="34" height="44" filterUnits="userSpaceOnUse">
+                            <feDropShadow dx="0" dy="3" stdDeviation="2.5" flood-color="#000000" flood-opacity="0.28"/>
+                        </filter>
+                        <path filter="url(#shadow)" d="M17 2C9.268 2 3 8.268 3 16c0 9.625 12.15 22.85 13.38 24.16a.85.85 0 0 0 1.24 0C18.85 38.85 31 25.625 31 16 31 8.268 24.732 2 17 2z" fill="${color}" stroke="#ffffff" stroke-width="2"/>
+                        <circle cx="17" cy="15.5" r="5" fill="#ffffff"/>
+                    </svg>
+                `;
+                return L.divIcon({
+                    html: svg,
+                    className: 'custom-svg-marker',
+                    iconSize: [34, 44],
+                    iconAnchor: [17, 42],
+                    popupAnchor: [0, -38]
+                });
+            }
+
+            /**
+             * 複製文字到剪貼簿（支援 iFrame 安全降級）
+             */
+            function copyToClipboard(text) {
+                try {
+                    const textarea = document.createElement('textarea');
+                    textarea.value = text;
+                    textarea.style.position = 'fixed';
+                    textarea.style.opacity = '0';
+                    document.body.appendChild(textarea);
+                    textarea.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(textarea);
+                    showToast(`已複製座標：${text}`, 'success');
+                } catch (err) {
+                    showToast('複製失敗，請手動選取', 'error');
+                }
+            }
+
+            /**
+             * 格式化距離顯示（公尺 / 公里）
+             */
+            function formatDistance(meters) {
+                if (meters < 1000) {
+                    return `${Math.round(meters)} 公尺`;
+                }
+                return `${(meters / 1000).toFixed(2)} 公里`;
+            }
+
+            // ===========================
+            // 4. 初始化地圖與圖層
+            // ===========================
+            function initMap() {
+                if (typeof window.L === 'undefined') {
+                    const loadingText = document.getElementById('mapLoadingText');
+                    if (loadingText) loadingText.textContent = '地圖引擎載入失敗，請檢查網路或重新整理';
+                    showToast('地圖函式庫載入失敗，請確認網路連線', 'error');
+                    return;
+                }
+
+                map = L.map('map', {
+                    center: DEFAULT_CENTER,
+                    zoom: DEFAULT_ZOOM,
+                    zoomControl: false
+                });
+
+                // 載入預設圖層
+                switchTileLayer(activeLayerKey);
+
+                // 監聽容器尺寸變化，解決分割預覽視窗開啟時地圖空白的問題
+                if (typeof ResizeObserver !== 'undefined') {
+                    const resizeObserver = new ResizeObserver(() => {
+                        if (map) map.invalidateSize({ animate: false });
+                    });
+                    resizeObserver.observe(dom.mapEl);
+                }
+
+                window.addEventListener('resize', () => {
+                    if (map) map.invalidateSize({ animate: false });
+                });
+
+                // 延遲多次校正地圖尺寸，確保在動態展開的面板中完整繪製圖磚
+                [100, 400, 1000].forEach((delay) => {
+                    setTimeout(() => {
+                        if (map) map.invalidateSize({ animate: false });
+                    }, delay);
+                });
+
+                // 監聽滑鼠移動與地圖移動以更新經緯度顯示
+                map.on('mousemove', (e) => {
+                    dom.coordText.textContent = `${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)}`;
+                });
+
+                map.on('moveend', () => {
+                    const center = map.getCenter();
+                    dom.coordText.textContent = `${center.lat.toFixed(4)}, ${center.lng.toFixed(4)}`;
+                });
+
+                // 監聽地圖點擊事件（依目前模式執行新增標記或測距）
+                map.on('click', (e) => {
+                    if (activeMode === 'add-marker') {
+                        openMarkerModal(e.latlng);
+                    } else if (activeMode === 'measure') {
+                        addMeasurePoint(e.latlng);
+                    }
+                });
+            }
+
+            /**
+             * 切換地圖底圖圖層（含圖磚載入失敗自動備援切換）
+             */
+            function switchTileLayer(key) {
+                const layerCfg = TILE_LAYERS[key];
+                if (!layerCfg || !map) return;
+
+                const loadingBadge = document.getElementById('mapLoadingBadge');
+                const loadingText = document.getElementById('mapLoadingText');
+                if (loadingBadge && loadingText) {
+                    loadingText.textContent = `載入「${layerCfg.name}」圖資中...`;
+                    loadingBadge.classList.remove('opacity-0', 'pointer-events-none');
+                }
+
+                if (currentTileLayer) {
+                    map.removeLayer(currentTileLayer);
+                }
+
+                const options = {
+                    maxZoom: layerCfg.maxZoom || 19,
+                    attribution: layerCfg.attribution,
+                    className: layerCfg.className || ''
+                };
+                if (layerCfg.subdomains) {
+                    options.subdomains = layerCfg.subdomains;
+                }
+
+                // 依據圖層明暗調整底層背景色，避免拖曳時閃白
+                dom.mapEl.style.backgroundColor = layerCfg.isDark ? '#0f172a' : '#e5e7eb';
+
+                let errorCount = 0;
+                currentTileLayer = L.tileLayer(layerCfg.url, options);
+
+                // 圖磚載入完成後隱藏載入提示
+                currentTileLayer.on('load', () => {
+                    if (loadingBadge) {
+                        loadingBadge.classList.add('opacity-0', 'pointer-events-none');
+                    }
+                });
+
+                // 若當前圖資連線異常，自動切換至高相容性的 Esri 地形街道圖
+                currentTileLayer.on('tileerror', () => {
+                    errorCount += 1;
+                    if (errorCount >= 3 && key !== 'esriTopo') {
+                        showToast('目前圖資連線受限，已自動切換為備援街道圖');
+                        switchTileLayer('esriTopo');
+                    }
+                });
+
+                currentTileLayer.addTo(map);
+                activeLayerKey = key;
+                renderLayerOptions();
+            }
+
+            // ===========================
+            // 5. 介面渲染 (精選地點 / 圖層 / 標記清單)
+            // ===========================
+            function renderPresetLocations() {
+                dom.presetList.innerHTML = '';
+                PRESET_LOCATIONS.forEach((loc) => {
+                    const card = document.createElement('button');
+                    card.className = 'w-full text-left p-3 rounded-xl border border-slate-100 hover:border-blue-200 hover:bg-blue-50/50 transition-all group';
+                    card.innerHTML = `
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <div class="font-semibold text-sm text-slate-800 group-hover:text-blue-700">${escapeHTML(loc.name)}</div>
+                                <div class="text-[11px] text-slate-400 mt-0.5">${escapeHTML(loc.region)}</div>
+                            </div>
+                            <span class="text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity text-xs font-medium mt-0.5">前往 &rarr;</span>
+                        </div>
+                        <p class="text-xs text-slate-500 mt-1.5 leading-relaxed">${escapeHTML(loc.desc)}</p>
+                    `;
+                    card.addEventListener('click', () => {
+                        flyToAndPin(loc.lat, loc.lng, loc.name, loc.desc, loc.zoom);
+                        if (window.innerWidth < 640) toggleSidebar(false);
+                    });
+                    dom.presetList.appendChild(card);
+                });
+            }
+
+            function renderLayerOptions() {
+                dom.layerOptions.innerHTML = '';
+                Object.entries(TILE_LAYERS).forEach(([key, cfg]) => {
+                    const isActive = key === activeLayerKey;
+                    const btn = document.createElement('button');
+                    btn.className = `w-full text-left p-3 rounded-xl border transition-all flex items-center gap-3 ${
+                        isActive
+                            ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500/30'
+                            : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }`;
+                    btn.innerHTML = `
+                        <div class="w-11 h-11 rounded-xl bg-gradient-to-br ${cfg.previewColor} border border-black/10 flex-shrink-0 flex items-center justify-center">
+                            ${isActive ? '<svg class="w-5 h-5 text-blue-600 bg-white/90 rounded-full p-0.5 shadow" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>' : ''}
+                        </div>
+                        <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-sm text-slate-800">${escapeHTML(cfg.name)}</div>
+                            <div class="text-xs text-slate-500 mt-0.5 truncate">${escapeHTML(cfg.desc)}</div>
+                        </div>
+                    `;
+                    btn.addEventListener('click', () => {
+                        switchTileLayer(key);
+                        showToast(`已切換為「${cfg.name}」`);
+                    });
+                    dom.layerOptions.appendChild(btn);
+                });
+            }
+
+            function renderSavedMarkersList() {
+                dom.bookmarkCount.textContent = savedMarkers.length;
+                dom.savedMarkersList.innerHTML = '';
+
+                if (savedMarkers.length === 0) {
+                    dom.savedMarkersList.innerHTML = `
+                        <div class="text-center py-8 px-4 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                            <p class="text-sm font-medium text-slate-600">尚無任何自訂標記</p>
+                            <p class="text-xs text-slate-400 mt-1">點擊右上角「標記圖示」或上方「+ 新增標記」，再點擊地圖即可收藏地點。</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                savedMarkers.forEach((item) => {
+                    const cat = CATEGORY_META[item.category] || CATEGORY_META.other;
+                    const row = document.createElement('div');
+                    row.className = 'p-3 rounded-xl border border-slate-100 hover:border-slate-200 bg-white shadow-sm flex items-start justify-between gap-2 transition-all';
+                    row.innerHTML = `
+                        <div class="min-w-0 flex-1 cursor-pointer" data-action="fly">
+                            <div class="flex items-center gap-1.5">
+                                <span class="px-2 py-0.5 text-[10px] font-semibold rounded-md ${cat.bg}">${cat.label}</span>
+                                <span class="font-semibold text-sm text-slate-800 truncate">${escapeHTML(item.title)}</span>
+                            </div>
+                            ${item.note ? `<p class="text-xs text-slate-500 mt-1 line-clamp-2">${escapeHTML(item.note)}</p>` : ''}
+                            <div class="text-[11px] font-mono text-slate-400 mt-1">${item.lat.toFixed(4)}, ${item.lng.toFixed(4)}</div>
+                        </div>
+                        <button data-action="delete" title="刪除此標記" class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors flex-shrink-0">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                            </svg>
+                        </button>
+                    `;
+
+                    row.querySelector('[data-action="fly"]').addEventListener('click', () => {
+                        map.flyTo([item.lat, item.lng], 16, { duration: 0.9 });
+                        const marker = markerInstances.get(item.id);
+                        if (marker) {
+                            setTimeout(() => marker.openPopup(), 500);
+                        }
+                        if (window.innerWidth < 640) toggleSidebar(false);
+                    });
+
+                    row.querySelector('[data-action="delete"]').addEventListener('click', () => {
+                        deleteSavedMarker(item.id);
+                    });
+
+                    dom.savedMarkersList.appendChild(row);
+                });
+            }
+
+            // ===========================
+            // 6. 搜尋功能 (Nominatim API)
+            // ===========================
+            async function performSearch() {
+                const query = dom.searchInput.value.trim();
+                if (!query) {
+                    dom.searchResults.classList.add('hidden');
+                    return;
+                }
+
+                // 切換為載入中圖示
+                dom.searchIcon.classList.add('hidden');
+                dom.searchSpinner.classList.remove('hidden');
+
+                try {
+                    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=6&accept-language=zh-TW,zh,en&q=${encodeURIComponent(query)}`;
+                    const res = await fetch(url);
+                    if (!res.ok) throw new Error('搜尋服務暫時無法使用');
+                    const data = await res.json();
+
+                    dom.searchResults.innerHTML = '';
+                    if (!data || data.length === 0) {
+                        dom.searchResults.innerHTML = `<div class="p-4 text-center text-xs text-slate-500">找不到與「${escapeHTML(query)}」相符的地點</div>`;
+                    } else {
+                        data.forEach((place) => {
+                            const item = document.createElement('button');
+                            item.className = 'w-full text-left px-4 py-3 hover:bg-blue-50/70 transition-colors flex items-start gap-2.5';
+                            const mainName = place.display_name.split(',')[0];
+                            item.innerHTML = `
+                                <svg class="w-4 h-4 text-blue-500 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                                </svg>
+                                <div class="min-w-0">
+                                    <div class="text-sm font-semibold text-slate-800 truncate">${escapeHTML(mainName)}</div>
+                                    <div class="text-xs text-slate-500 line-clamp-1 mt-0.5">${escapeHTML(place.display_name)}</div>
+                                </div>
+                            `;
+                            item.addEventListener('click', () => {
+                                const lat = parseFloat(place.lat);
+                                const lng = parseFloat(place.lon);
+                                flyToAndPin(lat, lng, mainName, place.display_name, 16);
+                                dom.searchResults.classList.add('hidden');
+                            });
+                            dom.searchResults.appendChild(item);
+                        });
+                    }
+                    dom.searchResults.classList.remove('hidden');
+                } catch (err) {
+                    showToast('搜尋發生錯誤，請檢查網路連線', 'error');
+                } finally {
+                    dom.searchIcon.classList.remove('hidden');
+                    dom.searchSpinner.classList.add('hidden');
+                }
+            }
+
+            /**
+             * 飛往指定地點並顯示臨時大頭針與彈出卡片
+             */
+            function flyToAndPin(lat, lng, title, desc, zoom = 16) {
+                map.flyTo([lat, lng], zoom, { duration: 1.0 });
+
+                if (searchMarker) {
+                    map.removeLayer(searchMarker);
+                }
+
+                const popupHTML = `
+                    <div class="p-3.5">
+                        <div class="font-bold text-slate-800 text-sm">${escapeHTML(title)}</div>
+                        <p class="text-xs text-slate-500 mt-1 leading-relaxed">${escapeHTML(desc)}</p>
+                        <div class="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                            <span class="text-[11px] font-mono text-slate-400">${lat.toFixed(4)}, ${lng.toFixed(4)}</span>
+                            <button onclick="window.__saveTempPin(${lat}, ${lng}, '${escapeHTML(title).replace(/'/g, "\\'")}')" class="text-xs font-medium text-blue-600 hover:text-blue-700 bg-blue-50 px-2.5 py-1 rounded-lg">收藏此地</button>
+                        </div>
+                    </div>
+                `;
+
+                searchMarker = L.marker([lat, lng], { icon: createCustomPinIcon('#ef4444') })
+                    .addTo(map)
+                    .bindPopup(popupHTML)
+                    .openPopup();
+            }
+
+            // 供 Popup 內按鈕呼叫：將搜尋結果轉存為自訂標記
+            window.__saveTempPin = function (lat, lng, title) {
+                openMarkerModal({ lat, lng }, title);
+            };
+
+            // ===========================
+            // 7. 自訂標記與本機儲存
+            // ===========================
+            function loadSavedMarkers() {
+                try {
+                    const raw = localStorage.getItem(STORAGE_KEY);
+                    if (raw) {
+                        savedMarkers = JSON.parse(raw);
+                    }
+                } catch (err) {
+                    savedMarkers = [];
+                }
+                savedMarkers.forEach(addMarkerToMap);
+                renderSavedMarkersList();
+            }
+
+            function persistMarkers() {
+                try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(savedMarkers));
+                } catch (err) {
+                    // 忽略無痕模式儲存限制
+                }
+            }
+
+            function addMarkerToMap(item) {
+                const cat = CATEGORY_META[item.category] || CATEGORY_META.other;
+                const popupHTML = `
+                    <div class="p-3.5">
+                        <div class="flex items-center gap-1.5 mb-1">
+                            <span class="px-2 py-0.5 text-[10px] font-semibold rounded-md ${cat.bg}">${cat.label}</span>
+                            <span class="font-bold text-slate-800 text-sm">${escapeHTML(item.title)}</span>
+                        </div>
+                        ${item.note ? `<p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHTML(item.note)}</p>` : ''}
+                        <div class="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                            <span class="font-mono text-slate-400">${item.lat.toFixed(4)}, ${item.lng.toFixed(4)}</span>
+                            <button onclick="window.__deleteMarker('${item.id}')" class="text-rose-600 hover:text-rose-700 font-medium">刪除</button>
+                        </div>
+                    </div>
+                `;
+
+                const marker = L.marker([item.lat, item.lng], { icon: createCustomPinIcon(cat.color) })
+                    .addTo(map)
+                    .bindPopup(popupHTML);
+
+                markerInstances.set(item.id, marker);
+            }
+
+            function deleteSavedMarker(id) {
+                savedMarkers = savedMarkers.filter((m) => m.id !== id);
+                const marker = markerInstances.get(id);
+                if (marker) {
+                    map.removeLayer(marker);
+                    markerInstances.delete(id);
+                }
+                persistMarkers();
+                renderSavedMarkersList();
+                showToast('已刪除標記');
+            }
+
+            window.__deleteMarker = deleteSavedMarker;
+
+            function openMarkerModal(latlng, prefillTitle = '') {
+                pendingLatLng = latlng;
+                dom.markerTitleInput.value = prefillTitle;
+                dom.markerNoteInput.value = '';
+                dom.modalCoordDisplay.textContent = `${latlng.lat.toFixed(5)}, ${latlng.lng.toFixed(5)}`;
+                dom.markerModal.classList.remove('hidden');
+                setTimeout(() => dom.markerTitleInput.focus(), 50);
+            }
+
+            function closeMarkerModal() {
+                dom.markerModal.classList.add('hidden');
+                pendingLatLng = null;
+            }
+
+            // ===========================
+            // 8. 互動模式管理 (新增標記 / 測距)
+            // ===========================
+            function setMode(mode) {
+                // 若點擊相同模式則關閉
+                if (activeMode === mode) {
+                    mode = null;
+                }
+
+                // 離開測距模式時保留或清除狀態
+                if (activeMode === 'measure' && mode !== 'measure') {
+                    clearMeasurement();
+                }
+
+                activeMode = mode;
+
+                // 重設按鈕樣式
+                const activeClasses = ['bg-blue-600', 'text-white', 'hover:bg-blue-700', 'hover:text-white'];
+                const inactiveClasses = ['text-slate-600', 'hover:text-blue-600', 'hover:bg-blue-50'];
+
+                [dom.addMarkerModeBtn, dom.measureModeBtn].forEach((btn) => {
+                    btn.classList.remove(...activeClasses);
+                    btn.classList.add(...inactiveClasses);
+                });
+
+                dom.mapEl.classList.remove('cursor-crosshair-map');
+                dom.modeBanner.classList.add('hidden');
+                dom.measureActions.classList.add('hidden');
+
+                if (mode === 'add-marker') {
+                    dom.addMarkerModeBtn.classList.remove(...inactiveClasses);
+                    dom.addMarkerModeBtn.classList.add(...activeClasses);
+                    dom.mapEl.classList.add('cursor-crosshair-map');
+                    dom.modeBannerText.textContent = '新增標記模式：請點擊地圖上想收藏的位置';
+                    dom.modeBanner.classList.remove('hidden');
+                } else if (mode === 'measure') {
+                    dom.measureModeBtn.classList.remove(...inactiveClasses);
+                    dom.measureModeBtn.classList.add(...activeClasses);
+                    dom.mapEl.classList.add('cursor-crosshair-map');
+                    dom.modeBannerText.textContent = '測距模式：依序點擊地圖上的點以計算距離';
+                    dom.measureActions.classList.remove('hidden');
+                    dom.modeBanner.classList.remove('hidden');
+                }
+            }
+
+            /**
+             * 測距模式：新增節點並重新計算總長度
+             */
+            function addMeasurePoint(latlng) {
+                measurePoints.push(latlng);
+
+                const dot = L.circleMarker(latlng, {
+                    radius: 5,
+                    color: '#2563eb',
+                    fillColor: '#ffffff',
+                    fillOpacity: 1,
+                    weight: 3
+                }).addTo(map);
+                measurePointMarkers.push(dot);
+
+                if (measurePolyline) {
+                    measurePolyline.setLatLngs(measurePoints);
+                } else {
+                    measurePolyline = L.polyline(measurePoints, {
+                        color: '#2563eb',
+                        weight: 3.5,
+                        dashArray: '8, 6'
+                    }).addTo(map);
+                }
+
+                // 計算總距離
+                let totalMeters = 0;
+                for (let i = 1; i < measurePoints.length; i++) {
+                    totalMeters += measurePoints[i - 1].distanceTo(measurePoints[i]);
+                }
+
+                if (measurePoints.length === 1) {
+                    dom.modeBannerText.textContent = '已標記起點，請繼續點擊下一個點';
+                } else {
+                    dom.modeBannerText.textContent = `總距離：${formatDistance(totalMeters)}（共 ${measurePoints.length} 點）`;
+                }
+            }
+
+            function clearMeasurement() {
+                measurePoints = [];
+                if (measurePolyline) {
+                    map.removeLayer(measurePolyline);
+                    measurePolyline = null;
+                }
+                measurePointMarkers.forEach((m) => map.removeLayer(m));
+                measurePointMarkers = [];
+                if (activeMode === 'measure') {
+                    dom.modeBannerText.textContent = '測距模式：依序點擊地圖上的點以計算距離';
+                }
+            }
+
+            // ===========================
+            // 9. GPS 定位功能
+            // ===========================
+            function locateUser() {
+                if (!navigator.geolocation) {
+                    showToast('你的瀏覽器不支援定位功能', 'error');
+                    return;
+                }
+
+                showToast('正在取得你的目前位置...');
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        const { latitude, longitude, accuracy } = pos.coords;
+                        const latlng = [latitude, longitude];
+
+                        if (userLocationLayer) {
+                            map.removeLayer(userLocationLayer);
+                        }
+
+                        const accuracyCircle = L.circle(latlng, {
+                            radius: Math.min(accuracy, 300),
+                            color: '#3b82f6',
+                            fillColor: '#3b82f6',
+                            fillOpacity: 0.15,
+                            weight: 1
+                        });
+
+                        const userDot = L.circleMarker(latlng, {
+                            radius: 7,
+                            color: '#ffffff',
+                            fillColor: '#2563eb',
+                            fillOpacity: 1,
+                            weight: 3
+                        }).bindPopup('<div class="p-2.5 text-xs font-semibold text-slate-700">你目前的位置</div>');
+
+                        userLocationLayer = L.layerGroup([accuracyCircle, userDot]).addTo(map);
+                        map.flyTo(latlng, 16, { duration: 1.0 });
+                        showToast('已定位到你的目前位置', 'success');
+                    },
+                    () => {
+                        showToast('無法取得位置，請確認已開啟定位權限', 'error');
+                    },
+                    { enableHighAccuracy: true, timeout: 8000 }
+                );
+            }
+
+            // ===========================
+            // 10. 側邊欄與事件綁定
+            // ===========================
+            let isSidebarOpen = false;
+            function toggleSidebar(forceState) {
+                isSidebarOpen = typeof forceState === 'boolean' ? forceState : !isSidebarOpen;
+                if (isSidebarOpen) {
+                    dom.sidebar.classList.remove('-translate-x-[120%]', 'opacity-0', 'pointer-events-none');
+                    dom.sidebar.classList.add('translate-x-0', 'opacity-100', 'pointer-events-auto');
+                } else {
+                    dom.sidebar.classList.add('-translate-x-[120%]', 'opacity-0', 'pointer-events-none');
+                    dom.sidebar.classList.remove('translate-x-0', 'opacity-100', 'pointer-events-auto');
+                }
+            }
+
+            function bindEvents() {
+                // 側邊欄開關
+                dom.toggleSidebarBtn.addEventListener('click', () => toggleSidebar());
+                dom.closeSidebarBtn.addEventListener('click', () => toggleSidebar(false));
+
+                // 側邊欄分頁切換
+                document.querySelectorAll('.tab-btn').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const target = btn.dataset.tab;
+                        document.querySelectorAll('.tab-btn').forEach((b) => {
+                            b.classList.remove('bg-white', 'text-blue-600', 'shadow-sm');
+                            b.classList.add('text-slate-600');
+                        });
+                        btn.classList.add('bg-white', 'text-blue-600', 'shadow-sm');
+                        btn.classList.remove('text-slate-600');
+
+                        document.querySelectorAll('.tab-panel').forEach((panel) => {
+                            panel.classList.toggle('hidden', panel.id !== `tab-${target}`);
+                        });
+                    });
+                });
+
+                // 搜尋事件
+                dom.searchBtn.addEventListener('click', performSearch);
+                dom.searchInput.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') performSearch();
+                });
+                dom.searchInput.addEventListener('input', () => {
+                    const hasVal = dom.searchInput.value.trim().length > 0;
+                    dom.clearSearchBtn.classList.toggle('hidden', !hasVal);
+                    if (!hasVal) dom.searchResults.classList.add('hidden');
+                });
+                dom.clearSearchBtn.addEventListener('click', () => {
+                    dom.searchInput.value = '';
+                    dom.clearSearchBtn.classList.add('hidden');
+                    dom.searchResults.classList.add('hidden');
+                    dom.searchInput.focus();
+                });
+
+                // 點擊地圖外部時關閉搜尋結果清單
+                document.addEventListener('click', (e) => {
+                    if (!dom.searchResults.contains(e.target) && !dom.searchInput.contains(e.target) && !dom.searchBtn.contains(e.target)) {
+                        dom.searchResults.classList.add('hidden');
+                    }
+                });
+
+                // 右側懸浮工具按鈕
+                dom.locateBtn.addEventListener('click', locateUser);
+                dom.addMarkerModeBtn.addEventListener('click', () => setMode('add-marker'));
+                dom.measureModeBtn.addEventListener('click', () => setMode('measure'));
+                dom.zoomInBtn.addEventListener('click', () => map.zoomIn());
+                dom.zoomOutBtn.addEventListener('click', () => map.zoomOut());
+
+                // 側邊欄內的快速新增標記按鈕
+                dom.quickAddPinBtn.addEventListener('click', () => {
+                    if (window.innerWidth < 640) toggleSidebar(false);
+                    setMode('add-marker');
+                });
+
+                // 模式橫幅按鈕
+                dom.clearMeasureBtn.addEventListener('click', clearMeasurement);
+                dom.exitModeBtn.addEventListener('click', () => setMode(null));
+
+                // 複製座標按鈕
+                dom.coordPill.addEventListener('click', () => {
+                    copyToClipboard(dom.coordText.textContent.trim());
+                });
+
+                // 標記分類按鈕
+                document.querySelectorAll('.cat-opt').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        selectedCategory = btn.dataset.cat;
+                        document.querySelectorAll('.cat-opt').forEach((b) => {
+                            b.className = 'cat-opt py-2 px-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-all';
+                        });
+                        btn.className = 'cat-opt py-2 px-2 rounded-xl border-2 border-blue-500 bg-blue-50 text-blue-700 text-xs font-medium transition-all';
+                    });
+                });
+
+                // Modal 開關與表單送出
+                dom.closeModalBtn.addEventListener('click', closeMarkerModal);
+                dom.cancelModalBtn.addEventListener('click', closeMarkerModal);
+                dom.markerModal.addEventListener('click', (e) => {
+                    if (e.target === dom.markerModal) closeMarkerModal();
+                });
+
+                dom.markerForm.addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    if (!pendingLatLng) return;
+
+                    const title = dom.markerTitleInput.value.trim();
+                    if (!title) return;
+
+                    const newMarker = {
+                        id: 'pin_' + Date.now(),
+                        title,
+                        category: selectedCategory,
+                        note: dom.markerNoteInput.value.trim(),
+                        lat: pendingLatLng.lat,
+                        lng: pendingLatLng.lng
+                    };
+
+                    savedMarkers.unshift(newMarker);
+                    persistMarkers();
+                    addMarkerToMap(newMarker);
+                    renderSavedMarkersList();
+
+                    const markerInstance = markerInstances.get(newMarker.id);
+                    if (markerInstance) markerInstance.openPopup();
+
+                    closeMarkerModal();
+                    setMode(null);
+                    showToast(`已新增標記「${title}」`, 'success');
+                });
+            }
+
+            // ===========================
+            // 11. 啟動應用程式
+            // ===========================
+            function bootstrap() {
+                try {
+                    initMap();
+                    renderPresetLocations();
+                    renderLayerOptions();
+                    loadSavedMarkers();
+                    bindEvents();
+
+                    // 電腦版預設開啟側邊欄方便探索
+                    if (window.innerWidth >= 1024) {
+                        toggleSidebar(true);
+                    }
+                } catch (err) {
+                    console.error('地圖初始化發生錯誤:', err);
+                    showToast('地圖初始化發生異常，請重新整理頁面', 'error');
+                }
+            }
+
+            if (document.readyState === 'loading') {
+                window.addEventListener('DOMContentLoaded', bootstrap);
+            } else {
+                bootstrap();
+            }
+        })();
+    </script>
+</body>
+</html>
